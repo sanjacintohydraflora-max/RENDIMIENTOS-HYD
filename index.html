@@ -155,10 +155,15 @@
             <label class="f" for="bloque" id="bloqueLbl">Bloque</label>
             <select id="bloque"><option value="">—</option></select>
           </div>
-          <div class="field">
+          <div class="field" id="loteField">
             <label class="f" for="lote" id="loteLbl">Lote</label>
             <select id="lote"><option value="">—</option></select>
           </div>
+        </div>
+        <div class="field hidden" id="lotesField">
+          <label class="f req">Lotes</label>
+          <div class="camas-grid" id="lotesGrid"></div>
+          <div class="hint" id="lotesHint">Elige primero el bloque.</div>
         </div>
         <div class="field" id="camasField">
           <div id="camasZona">

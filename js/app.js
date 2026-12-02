@@ -10,7 +10,7 @@
 
   const S = {
     empleados: [], empMap: {}, labores: [], camas: [], cfg: { ...Calc.CONFIG_BASE },
-    sel: [], labor: null, camasSel: new Set(), tramos: [], editId: null, cantManual: false, editOriginal: null, area: '', camasTodas: [], cadena: null, verAbiertos: false, diaPendiente: null,
+    sel: [], labor: null, camasSel: new Set(), lotesSel: new Set(), bloqueLotes: '', tramos: [], editId: null, cantManual: false, editOriginal: null, area: '', camasTodas: [], cadena: null, verAbiertos: false, diaPendiente: null,
   };
 
   function toast(msg, ms = 2600) {
@@ -191,6 +191,14 @@
     const soloBL = soloBloqueLote();
     ['bloqueLbl', 'loteLbl', 'camasLbl'].forEach(id => $(id).classList.toggle('req', reqPl || (soloBL && id !== 'camasLbl')));
     $('camasZona').classList.toggle('hidden', soloBL);
+    // Si la labor deja de ser de varios lotes, lo marcado se conserva en la lista.
+    if (!soloBL && S.lotesSel.size) { guardarLotesDelBloque(); pintarTramos(); }
+    if (soloBL && $('bloque').value && S.bloqueLotes !== $('bloque').value) {
+      const l = $('lote').value;
+      tomarBloque($('bloque').value);
+      if (l) S.lotesSel.add(l);
+    }
+    pintarLotesGrid(); pintarTramos();
     if (soloBL && S.camasSel.size) { S.camasSel = new Set(); pintarCamas(); }
     // Con la calculadora no se abre el teclado del celular: tocar la casilla abre la calculadora.
     const calc = usaCalculadora();
@@ -283,11 +291,39 @@
     recalcular();
   }
 
-  // Bloque/lote/camas que están marcados ahora en el selector (aún no añadidos a la lista).
-  // Cortar flor (labor en tallos de un cultivo con plano) pide bloque y lote, pero no camas.
-  // Cortar flor (tallos) y fumigar piden bloque y lote, sin camas.
+  // Cortar flor (tallos), fumigar y herbicida piden bloque y lote, sin camas. En ellas se elige un bloque
+  // y después uno o varios de sus lotes a la vez; al pasar a otro bloque, los lotes elegidos quedan en la lista.
   const soloBloqueLote = () => !!S.labor && Calc.tienePlano(S.area)
-    && (Calc.tipoMedida(S.labor.medida) === 'tallos' || /FUMIG/.test(Calc.norm(S.labor.nombre)));
+    && (Calc.tipoMedida(S.labor.medida) === 'tallos' || /FUMIG|HERBIC|HERVIC/.test(Calc.norm(S.labor.nombre)));
+
+  const lotesActuales = () => (S.bloqueLotes ? [...S.lotesSel].sort(numSort).map(l => ({ bloque: S.bloqueLotes, lote: l, camas: [], plantas: 0 })) : []);
+
+  // Pasa los lotes marcados del bloque actual a la lista del registro.
+  function guardarLotesDelBloque() {
+    const nuevos = lotesActuales().filter(t => !S.tramos.some(x => x.bloque === t.bloque && x.lote === t.lote));
+    S.tramos.push(...nuevos);
+    S.lotesSel = new Set(); S.bloqueLotes = '';
+  }
+
+  // Al elegir un bloque, los lotes que ya tenía en la lista vuelven a quedar marcados para poder cambiarlos.
+  function tomarBloque(b) {
+    S.bloqueLotes = b;
+    S.lotesSel = new Set(S.tramos.filter(t => t.bloque === b).map(t => t.lote));
+    S.tramos = S.tramos.filter(t => t.bloque !== b);
+  }
+
+  function pintarLotesGrid() {
+    const soloBL = soloBloqueLote();
+    $('loteField').classList.toggle('hidden', soloBL);
+    $('lotesField').classList.toggle('hidden', !soloBL);
+    if (!soloBL) return;
+    const b = $('bloque').value;
+    const lotes = b ? [...new Set(S.camas.filter(c => c[0] === b).map(c => c[1]))].sort(numSort) : [];
+    $('lotesGrid').innerHTML = lotes.map(l => `<button type="button" class="cama lote-btn ${S.lotesSel.has(l) ? 'on' : ''}" data-lote="${esc(l)}">${esc(l)}</button>`).join('');
+    $('lotesHint').textContent = !b ? 'Elige primero el bloque.'
+      : S.lotesSel.size ? `${S.lotesSel.size} lote${S.lotesSel.size > 1 ? 's' : ''} de ${b}. Para seguir con otro bloque, elígelo arriba.`
+        : `Toca uno o varios lotes de ${b}.`;
+  }
   // Tallos y unidades se digitan con la calculadora.
   const usaCalculadora = () => !!S.labor && ['tallos', 'unidades'].includes(Calc.tipoMedida(S.labor.medida));
 
@@ -301,6 +337,7 @@
   }
 
   function tramosFormulario() {
+    if (soloBloqueLote()) return [...S.tramos, ...lotesActuales()];
     const t = tramoActual();
     const extra = t && (t.camas.length || soloBloqueLote() || !S.tramos.length) ? [{ bloque: t.bloque, lote: t.lote, camas: t.camas, plantas: t.plantas }] : [];
     return [...S.tramos, ...extra];
@@ -318,11 +355,27 @@
 
   function pintarTramos() {
     $('tramosBox').classList.toggle('hidden', !S.tramos.length);
-    $('tramosChips').innerHTML = S.tramos.map((t, i) => `<span class="chip"><button type="button" data-tramo="${i}" style="font-size:14px;padding:0;color:var(--text)">${esc(t.bloque)} · Lote ${esc(t.lote)}${t.camas.length ? ` · camas ${esc(Calc.formatCamas(t.camas))}` : ''}${t.plantas ? ` · ${fmt(t.plantas)} pl.` : ''}</button><button type="button" data-quitar-tramo="${i}" aria-label="Quitar">×</button></span>`).join('');
-    $('tramoAdd').textContent = S.tramos.length ? '+ Añadir este bloque y seguir con otro' : '+ Añadir otro bloque o lote';
+    // En labores de varios lotes se muestra un chip por bloque con todos sus lotes.
+    if (soloBloqueLote() && S.tramos.every(t => !t.camas.length)) {
+      const bloques = [...new Set(S.tramos.map(t => t.bloque))].sort(numSort);
+      $('tramosChips').innerHTML = bloques.map(bq => {
+        const i = S.tramos.findIndex(t => t.bloque === bq);
+        const lotes = S.tramos.filter(t => t.bloque === bq).map(t => t.lote).sort(numSort);
+        return `<span class="chip"><button type="button" data-tramo="${i}" style="font-size:14px;padding:0;color:var(--text)">${esc(bq)} · Lote${lotes.length > 1 ? 's' : ''} ${esc(lotes.join(', '))}</button><button type="button" data-quitar-bloque="${esc(bq)}" aria-label="Quitar">×</button></span>`;
+      }).join('');
+    } else $('tramosChips').innerHTML = S.tramos.map((t, i) => `<span class="chip"><button type="button" data-tramo="${i}" style="font-size:14px;padding:0;color:var(--text)">${esc(t.bloque)} · Lote ${esc(t.lote)}${t.camas.length ? ` · camas ${esc(Calc.formatCamas(t.camas))}` : ''}${t.plantas ? ` · ${fmt(t.plantas)} pl.` : ''}</button><button type="button" data-quitar-tramo="${i}" aria-label="Quitar">×</button></span>`).join('');
+    $('tramoAdd').textContent = soloBloqueLote() ? '+ Añadir estos lotes y elegir otro bloque'
+      : S.tramos.length ? '+ Añadir este bloque y seguir con otro' : '+ Añadir otro bloque o lote';
   }
 
   function anadirTramo() {
+    if (soloBloqueLote()) {
+      if (!S.lotesSel.size) { toast('Elige el bloque y uno o varios lotes.'); return false; }
+      guardarLotesDelBloque();
+      $('bloque').value = '';
+      pintarTramos(); pintarLotesGrid(); recalcular();
+      return true;
+    }
     const t = tramoActual();
     if (!t || (!t.camas.length && !soloBloqueLote())) { toast(soloBloqueLote() ? 'Elige bloque y lote antes de añadir.' : 'Elige bloque, lote y camas antes de añadir.'); return false; }
     S.tramos.push({ bloque: t.bloque, lote: t.lote, camas: t.camas, plantas: t.plantas });
@@ -333,6 +386,13 @@
   }
 
   function editarTramo(i) {
+    if (soloBloqueLote()) {
+      const b = S.tramos[i].bloque;
+      guardarLotesDelBloque();
+      $('bloque').value = b; tomarBloque(b);
+      pintarTramos(); pintarLotesGrid(); recalcular();
+      return;
+    }
     const actual = tramoActual();
     if (actual && actual.camas.length) S.tramos.push({ bloque: actual.bloque, lote: actual.lote, camas: actual.camas, plantas: actual.plantas });
     const [t] = S.tramos.splice(i, 1);
@@ -427,7 +487,7 @@
 
   function limpiarFormulario(mantener = true) {
     const fin = $('hFin').value;
-    S.sel = []; S.labor = null; S.camasSel = new Set(); S.tramos = []; S.editId = null; S.cantManual = false; S.editOriginal = null;
+    S.sel = []; S.labor = null; S.camasSel = new Set(); S.lotesSel = new Set(); S.bloqueLotes = ''; S.tramos = []; S.editId = null; S.cantManual = false; S.editOriginal = null;
     $('laborInput').value = ''; $('empInput').value = ''; $('cantidad').value = ''; $('obs').value = '';
     marcarSinElegir('laborInput', 'laborErr', false); marcarSinElegir('empInput', 'empErr', false);
     $('camasText').value = ''; $('extras').checked = false;
@@ -454,6 +514,7 @@
     r.empleados.forEach(c => { if (!S.empMap[c]) S.empMap[c] = { nombre: r.nombres?.[c] || c, cedula: c }; });
     $('hInicio').value = r.horaInicio; $('hFin').value = r.horaFin || '';
     S.tramos = Calc.tramosDe(r).map(t => ({ ...t, camas: [...(t.camas || [])] }));
+    S.lotesSel = new Set(); S.bloqueLotes = '';
     $('bloque').value = ''; llenarLotes();
     S.camasSel = new Set();
     pintarTramos();
@@ -1125,7 +1186,23 @@
     ['hInicio', 'hFin'].forEach(id => $(id).addEventListener('change', () => { aplicarDescuentosAuto(); recalcular(); }));
     ['dDesayuno', 'dAlmuerzo', 'dPausa', 'extras'].forEach(id => $(id).addEventListener('change', recalcular));
 
-    $('bloque').addEventListener('change', () => { llenarLotes(); S.camasSel = new Set(); pintarCamas(); camasCambiaron(); });
+    $('bloque').addEventListener('change', () => {
+      if (soloBloqueLote()) {
+        guardarLotesDelBloque();
+        if ($('bloque').value) tomarBloque($('bloque').value);
+        llenarLotes(); pintarTramos(); pintarLotesGrid(); recalcular();
+        return;
+      }
+      llenarLotes(); S.camasSel = new Set(); pintarCamas(); camasCambiaron();
+    });
+    $('lotesGrid').addEventListener('click', ev => {
+      const b = ev.target.closest('[data-lote]');
+      if (!b || !$('bloque').value) return;
+      S.bloqueLotes = $('bloque').value;
+      const l = b.dataset.lote;
+      if (S.lotesSel.has(l)) S.lotesSel.delete(l); else S.lotesSel.add(l);
+      pintarLotesGrid(); recalcular();
+    });
     $('lote').addEventListener('change', () => { S.camasSel = new Set(); pintarCamas(); camasCambiaron(); });
     $('camasGrid').addEventListener('click', ev => {
       const b = ev.target.closest('.cama');
@@ -1161,6 +1238,8 @@
     $('tramosChips').addEventListener('click', ev => {
       const q = ev.target.closest('[data-quitar-tramo]');
       if (q) { S.tramos.splice(+q.dataset.quitarTramo, 1); pintarTramos(); camasCambiaron(); return; }
+      const qb = ev.target.closest('[data-quitar-bloque]');
+      if (qb) { S.tramos = S.tramos.filter(t => t.bloque !== qb.dataset.quitarBloque); pintarTramos(); recalcular(); return; }
       const e = ev.target.closest('[data-tramo]');
       if (e) editarTramo(+e.dataset.tramo);
     });
